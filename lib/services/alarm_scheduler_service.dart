@@ -1,85 +1,124 @@
 import 'dart:io';
+import 'package:alarm/alarm.dart';
 import 'package:flutter/material.dart';
-import 'package:permission_handler/permission_handler.dart';
+import '../models/alarm_model.dart';
+import 'synth_sound_service.dart';
 
-class PermissionService {
-  static Future<void> requestCriticalAlarmPermissions(BuildContext context) async {
-    if (!Platform.isAndroid) return;
+class AlarmSchedulerService {
+  static int getAlarmNativeId(String alarmId) {
+    return (alarmId.hashCode.abs() % 2147483000) + 1;
+  }
 
-    if (await Permission.notification.isDenied) {
-      await Permission.notification.request();
+  static DateTime computeNextTrigger(AlarmModel alarm, {DateTime? from}) {
+    final now = from ?? DateTime.now();
+    var candidate = DateTime(
+      now.year,
+      now.month,
+      now.day,
+      alarm.time.hour,
+      alarm.time.minute,
+    );
+
+    if (alarm.repeatDays.isEmpty) {
+      if (!candidate.isAfter(now)) {
+        candidate = candidate.add(const Duration(days: 1));
+      }
+      return candidate;
     }
 
-    final exactAlarmStatus = await Permission.scheduleExactAlarm.status;
-    if (exactAlarmStatus.isDenied || exactAlarmStatus.isRestricted) {
-      if (context.mounted) {
-        final shouldOpen = await _showPermissionDialog(
-          context,
-          title: 'PERMISSÃO DE ALARME EXATO',
-          description:
-              'Para despertar no segundo exato sem atrasos do Android, ative a permissão de "Alarmes e lembretes".',
-        );
-        if (shouldOpen) {
-          await Permission.scheduleExactAlarm.request();
-        }
+    for (int offset = 0; offset <= 7; offset++) {
+      final check = candidate.add(Duration(days: offset));
+      if (alarm.repeatDays.contains(check.weekday) && check.isAfter(now)) {
+        return check;
       }
     }
 
-    if (await Permission.ignoreBatteryOptimizations.isDenied) {
-      await Permission.ignoreBatteryOptimizations.request();
-    }
+    return candidate.add(const Duration(days: 1));
   }
 
-  static Future<bool> _showPermissionDialog(
-    BuildContext context, {
-    required String title,
-    required String description,
-  }) async {
-    final result = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF070A0F),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-          side: const BorderSide(color: Color(0xFF00F0FF), width: 1),
-        ),
-        title: Text(
-          title,
-          style: const TextStyle(
-            fontSize: 13,
-            letterSpacing: 2,
-            color: Color(0xFF00F0FF),
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        content: Text(
-          description,
-          style: const TextStyle(fontSize: 13, color: Colors.white70, height: 1.5),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text(
-              'DEPOIS',
-              style: TextStyle(color: Colors.white38, letterSpacing: 1.5),
-            ),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF00F0FF),
-              foregroundColor: Colors.black,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-            ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text(
-              'ATIVAR',
-              style: TextStyle(fontWeight: FontWeight.w700, letterSpacing: 1.5),
-            ),
-          ),
-        ],
+  static Future<void> scheduleAlarm(AlarmModel alarm) async {
+    final nativeId = getAlarmNativeId(alarm.id);
+
+    if (!alarm.isEnabled) {
+      await Alarm.stop(nativeId);
+      return;
+    }
+
+    String audioPath;
+    if (alarm.customAudioPath != null &&
+        alarm.customAudioPath!.isNotEmpty &&
+        File(alarm.customAudioPath!).existsSync()) {
+      audioPath = alarm.customAudioPath!;
+    } else {
+      audioPath = await SynthSoundService.ensurePresetFile(alarm.preset);
+    }
+
+    final triggerTime = computeNextTrigger(alarm);
+
+    final settings = AlarmSettings(
+      id: nativeId,
+      dateTime: triggerTime,
+      assetAudioPath: audioPath,
+      loopAudio: true,
+      vibrate: true,
+      volume: 1.0,
+      fadeDuration: 2.0,
+      warningNotificationOnKill: Platform.isIOS,
+      androidFullScreenIntent: true,
+      notificationSettings: NotificationSettings(
+        title: 'CHRONOS • ${alarm.label.toUpperCase()}',
+        body: 'Toque para iniciar o desafio e despertar.',
+        stopButton: 'ABRIR DESAFIO',
       ),
     );
-    return result ?? false;
+
+    await Alarm.set(alarmSettings: settings);
+  }
+
+  static Future<void> scheduleSnooze(AlarmModel alarm, {int minutes = 5}) async {
+    final nativeId = getAlarmNativeId(alarm.id);
+    String audioPath;
+    if (alarm.customAudioPath != null &&
+        alarm.customAudioPath!.isNotEmpty &&
+        File(alarm.customAudioPath!).existsSync()) {
+      audioPath = alarm.customAudioPath!;
+    } else {
+      audioPath = await SynthSoundService.ensurePresetFile(alarm.preset);
+    }
+
+    final snoozeTime = DateTime.now().add(Duration(minutes: minutes));
+
+    final settings = AlarmSettings(
+      id: nativeId,
+      dateTime: snoozeTime,
+      assetAudioPath: audioPath,
+      loopAudio: true,
+      vibrate: true,
+      volume: 1.0,
+      fadeDuration: 1.0,
+      androidFullScreenIntent: true,
+      notificationSettings: NotificationSettings(
+        title: 'SONECA • ${alarm.label.toUpperCase()}',
+        body: 'Hora de acordar! Complete o desafio.',
+        stopButton: 'ABRIR DESAFIO',
+      ),
+    );
+
+    await Alarm.set(alarmSettings: settings);
+  }
+
+  static Future<void> cancelAlarm(AlarmModel alarm) async {
+    final nativeId = getAlarmNativeId(alarm.id);
+    await Alarm.stop(nativeId);
+  }
+
+  static Future<void> syncAllAlarms(List<AlarmModel> alarms) async {
+    for (final alarm in alarms) {
+      if (alarm.isEnabled) {
+        await scheduleAlarm(alarm);
+      } else {
+        await cancelAlarm(alarm);
+      }
+    }
   }
 }
