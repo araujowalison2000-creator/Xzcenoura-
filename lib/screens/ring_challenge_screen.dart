@@ -1,264 +1,253 @@
 import 'dart:async';
-import 'dart:io';
-import 'package:file_picker/file_picker.dart';
-import 'package:flutter/cupertino.dart';
+import 'dart:math';
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
 import '../models/alarm_model.dart';
 import '../services/alarm_scheduler_service.dart';
-import '../services/alarm_storage_service.dart';
 import '../services/motivation_service.dart';
-import '../services/permission_service.dart';
 import '../services/synth_sound_service.dart';
-import 'ring_challenge_screen.dart';
 
-class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+class RingChallengeScreen extends StatefulWidget {
+  final AlarmModel alarm;
+  final bool isTestMode;
+
+  const RingChallengeScreen({
+    super.key,
+    required this.alarm,
+    this.isTestMode = false,
+  });
 
   @override
-  State<HomeScreen> createState() => _HomeScreenState();
+  State<RingChallengeScreen> createState() => _RingChallengeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
-  final List<String> _weekLabels = ['D', 'S', 'T', 'Q', 'Q', 'S', 'S'];
-  final List<String> _quickLabels = ['ACORDAR', 'TRABALHO', 'ACADEMIA', 'ESTUDO'];
-  List<AlarmModel> _alarms = <AlarmModel>[];
-  late String _dailyInspiration;
-  Timer? _countdownTimer;
+class _RingChallengeScreenState extends State<RingChallengeScreen> {
+  List<int> sequence = <int>[];
+  List<int> userInput = <int>[];
+  int? activeTile;
+  bool isShowingSequence = true;
+  String statusText = 'MEMORIZE A SEQUÊNCIA';
+  late String motivationalQuote;
+
+  ChallengeDifficulty get _difficulty => widget.alarm.difficulty;
+  Color get _accent => widget.alarm.theme.accentColor;
 
   @override
   void initState() {
     super.initState();
-    _dailyInspiration = MotivationService.getRandomQuote(MotivationTheme.cyberFocus);
-    _loadSavedAlarms();
+    motivationalQuote = MotivationService.getRandomQuote(widget.alarm.theme);
+    _startNewSequence();
+  }
 
-    _countdownTimer = Timer.periodic(const Duration(seconds: 20), (_) {
-      if (mounted) setState(() {});
+  Future<void> _startNewSequence() async {
+    if (!mounted) return;
+    setState(() {
+      isShowingSequence = true;
+      userInput.clear();
+      statusText = 'MEMORIZE (${_difficulty.sequenceLength} PASSOS)';
+      sequence = List.generate(
+        _difficulty.sequenceLength,
+        (_) => Random().nextInt(_difficulty.totalTiles),
+      );
     });
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      PermissionService.requestCriticalAlarmPermissions(context);
-    });
-  }
+    await Future.delayed(const Duration(milliseconds: 700));
 
-  @override
-  void dispose() {
-    _countdownTimer?.cancel();
-    super.dispose();
-  }
-
-  Future<void> _loadSavedAlarms() async {
-    final loaded = await AlarmStorageService.loadAlarms();
-    if (mounted) {
-      setState(() => _alarms = loaded);
-    }
-  }
-
-  Future<void> _syncAndSave() async {
-    await AlarmSchedulerService.saveAndSyncAll(_alarms);
-    if (mounted) setState(() {});
-  }
-
-  String _formatTime(TimeOfDay t) =>
-      '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
-
-  Future<void> _openTestChallenge() async {
-    final sample = _alarms.isNotEmpty
-        ? _alarms.first
-        : AlarmModel(
-            id: 'test',
-            label: 'TESTE DO SISTEMA',
-            time: TimeOfDay.now(),
-            repeatDays: <int>[],
-            preset: SynthPreset.cyberPulse,
-          );
-
-    if (sample.customAudioPath != null) {
-      await SynthSoundService.playFilePreview(sample.customAudioPath!);
-    } else {
-      await SynthSoundService.playPreview(sample.preset);
+    for (final int index in sequence) {
+      if (!mounted) return;
+      setState(() => activeTile = index);
+      await Future.delayed(Duration(milliseconds: _difficulty.flashSpeedMs));
+      if (!mounted) return;
+      setState(() => activeTile = null);
+      await Future.delayed(const Duration(milliseconds: 200));
     }
 
     if (!mounted) return;
-    await Navigator.of(context).push(
-      MaterialPageRoute(
-        fullscreenDialog: true,
-        builder: (_) => RingChallengeScreen(alarm: sample, isTestMode: true),
-      ),
-    );
-    await SynthSoundService.stop();
+    setState(() {
+      isShowingSequence = false;
+      statusText = 'REPITA O PADRÃO (${userInput.length}/${sequence.length})';
+    });
   }
 
-  Future<Map<String, String>?> _pickCustomAudioFile() async {
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.audio,
-      allowMultiple: false,
-    );
+  Future<void> _onTileTap(int index) async {
+    if (isShowingSequence) return;
 
-    if (result != null && result.files.single.path != null) {
-      final sourceFile = File(result.files.single.path!);
-      final fileName = result.files.single.name;
-      final appDir = await getApplicationDocumentsDirectory();
-      final savedPath =
-          '${appDir.path}/custom_${DateTime.now().millisecondsSinceEpoch}_$fileName';
-      await sourceFile.copy(savedPath);
-      return {'path': savedPath, 'name': fileName};
+    setState(() {
+      activeTile = index;
+      userInput.add(index);
+      statusText = 'REPITA O PADRÃO (${userInput.length}/${sequence.length})';
+    });
+
+    Future.delayed(const Duration(milliseconds: 150), () {
+      if (mounted) setState(() => activeTile = null);
+    });
+
+    final int step = userInput.length - 1;
+    if (userInput[step] != sequence[step]) {
+      setState(() => statusText = 'FALHA! REINICIANDO PADRÃO...');
+      Future.delayed(const Duration(milliseconds: 850), _startNewSequence);
+      return;
     }
-    return null;
+
+    if (userInput.length == sequence.length) {
+      setState(() => statusText = 'DISPOSIÇÃO ATIVADA • BOM DIA!');
+      if (!widget.isTestMode) {
+        await AlarmSchedulerService.completeAlarmChallenge(widget.alarm);
+      }
+      await Future.delayed(const Duration(milliseconds: 1100));
+      if (mounted) Navigator.of(context).pop(true);
+    }
   }
 
-  void _openAlarmEditor({AlarmModel? existing}) {
-    int hour = existing?.time.hour ?? 7;
-    int minute = existing?.time.minute ?? 0;
-    final labelController = TextEditingController(
-      text: existing?.label ?? 'ACORDAR',
-    );
-    List<int> days = List<int>.from(existing?.repeatDays ?? <int>[1, 2, 3, 4, 5]);
-    SynthPreset selectedPreset = existing?.preset ?? SynthPreset.cyberPulse;
-    String? customPath = existing?.customAudioPath;
-    String? customName = existing?.customAudioName;
-    ChallengeDifficulty selectedDifficulty =
-        existing?.difficulty ?? ChallengeDifficulty.easy;
-    MotivationTheme selectedTheme =
-        existing?.theme ?? MotivationTheme.cyberFocus;
-    int selectedMaxSnoozes = existing?.maxSnoozes ?? 2;
+  @override
+  Widget build(BuildContext context) {
+    final formattedTime =
+        '${widget.alarm.time.hour.toString().padLeft(2, '0')}:${widget.alarm.time.minute.toString().padLeft(2, '0')}';
 
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: const Color(0xFF05070A),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-        side: BorderSide(color: Color(0xFF15202B)),
-      ),
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) {
-          final accent = selectedTheme.accentColor;
+    final usedSnoozes = AlarmSchedulerService.getSnoozesUsed(widget.alarm.id);
+    final remainingSnoozes = widget.alarm.maxSnoozes - usedSnoozes;
 
-          return DraggableScrollableSheet(
-            initialChildSize: 0.90,
-            minChildSize: 0.6,
-            maxChildSize: 0.96,
-            expand: false,
-            builder: (_, scrollController) => SingleChildScrollView(
-              controller: scrollController,
-              padding: EdgeInsets.fromLTRB(
-                24,
-                16,
-                24,
-                MediaQuery.of(ctx).viewInsets.bottom + 32,
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 36,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF1E293B),
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
+    return PopScope(
+      canPop: widget.isTestMode,
+      child: Scaffold(
+        backgroundColor: const Color(0xFF000000),
+        body: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 26),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  '${widget.alarm.label.toUpperCase()} • ${widget.alarm.theme.label}',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 11,
+                    letterSpacing: 2.5,
+                    color: _accent,
+                    fontWeight: FontWeight.w600,
                   ),
-                  const SizedBox(height: 18),
-                  Text(
-                    'CONFIGURAR ALARME',
-                    style: TextStyle(
-                      fontSize: 12,
-                      letterSpacing: 2.5,
-                      color: accent,
-                      fontWeight: FontWeight.w600,
-                    ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  formattedTime,
+                  style: const TextStyle(
+                    fontSize: 60,
+                    fontWeight: FontWeight.w200,
+                    letterSpacing: 4,
+                    color: Colors.white,
                   ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    height: 130,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        _buildWheel(24, hour, accent, (v) => hour = v),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          child: Text(
-                            ':',
-                            style: TextStyle(fontSize: 38, color: accent),
-                          ),
-                        ),
-                        _buildWheel(60, minute, accent, (v) => minute = v),
-                      ],
-                    ),
+                ),
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF070A0F),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: _accent.withValues(alpha: 0.25)),
                   ),
-                  const SizedBox(height: 16),
-                  const Text(
-                    'ETIQUETA / NOME DO ALARME',
-                    style: TextStyle(fontSize: 11, letterSpacing: 1.5, color: Colors.white54),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: labelController,
-                    textCapitalization: TextCapitalization.characters,
-                    maxLength: 24,
+                  child: Text(
+                    '"$motivationalQuote"',
+                    textAlign: TextAlign.center,
                     style: const TextStyle(
-                      fontSize: 13,
-                      letterSpacing: 1.5,
-                      color: Colors.white,
-                    ),
-                    decoration: InputDecoration(
-                      counterText: '',
-                      hintText: 'EX: ACADEMIA, TRABALHO...',
-                      hintStyle: const TextStyle(color: Colors.white24, fontSize: 12),
-                      filled: true,
-                      fillColor: const Color(0xFF0A0E14),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 12,
-                      ),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: const BorderSide(color: Color(0xFF1C2530)),
-                      ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(color: accent),
-                      ),
+                      fontSize: 12,
+                      fontStyle: FontStyle.italic,
+                      color: Colors.white70,
+                      height: 1.4,
                     ),
                   ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    children: _quickLabels.map((quick) {
+                ),
+                const SizedBox(height: 18),
+                Text(
+                  statusText,
+                  style: TextStyle(
+                    fontSize: 11,
+                    letterSpacing: 2,
+                    color: _accent,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 24),
+                AspectRatio(
+                  aspectRatio: 1,
+                  child: GridView.builder(
+                    physics: const NeverScrollableScrollPhysics(),
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: _difficulty.gridDimension,
+                      crossAxisSpacing: _difficulty.gridDimension == 4 ? 12 : 16,
+                      mainAxisSpacing: _difficulty.gridDimension == 4 ? 12 : 16,
+                    ),
+                    itemCount: _difficulty.totalTiles,
+                    itemBuilder: (_, index) {
+                      final isLit = activeTile == index;
                       return GestureDetector(
-                        onTap: () => setModalState(() {
-                          labelController.text = quick;
-                        }),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                        onTap: () => _onTileTap(index),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 150),
                           decoration: BoxDecoration(
-                            color: const Color(0xFF0A0E14),
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: const Color(0xFF1C2530)),
-                          ),
-                          child: Text(
-                            quick,
-                            style: const TextStyle(
-                              fontSize: 10,
-                              letterSpacing: 1,
-                              color: Colors.white60,
+                            color: isLit ? _accent : const Color(0xFF0A0E14),
+                            borderRadius: BorderRadius.circular(
+                              _difficulty.gridDimension == 4 ? 14 : 18,
                             ),
+                            border: Border.all(
+                              color: isLit ? _accent : const Color(0xFF1C2530),
+                              width: 1.5,
+                            ),
+                            boxShadow: isLit
+                                ? [
+                                    BoxShadow(
+                                      color: _accent.withValues(alpha: 0.6),
+                                      blurRadius: 18,
+                                      spreadRadius: 2,
+                                    ),
+                                  ]
+                                : [],
                           ),
                         ),
                       );
-                    }).toList(),
+                    },
                   ),
-                  const SizedBox(height: 18),
+                ),
+                const SizedBox(height: 22),
+                if (remainingSnoozes > 0)
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        side: const BorderSide(color: Color(0xFF1C2530)),
+                      ),
+                    ),
+                    onPressed: () async {
+                      await SynthSoundService.stop();
+                      if (!widget.isTestMode) {
+                        await AlarmSchedulerService.snoozeAlarm(widget.alarm, minutes: 5);
+                      }
+                      if (context.mounted) Navigator.of(context).pop();
+                    },
+                    icon: const Icon(Icons.snooze_rounded, color: Colors.white70, size: 18),
+                    label: Text(
+                      'SONECA +5 MIN ($remainingSnoozes RESTANTE${remainingSnoozes > 1 ? 'S' : ''})',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        letterSpacing: 1.5,
+                        color: Colors.white70,
+                      ),
+                    ),
+                  )
+                else
                   const Text(
-                    'TEMA DE MOTIVAÇÃO & COR',
-                    style: TextStyle(fontSize: 11, letterSpacing: 1.5, color: Colors.white54),
+                    'LIMITE DE SONECA ATINGIDO • COMPLETE O PADRÃO',
+                    style: TextStyle(
+                      fontSize: 10,
+                      letterSpacing: 1.5,
+                      color: Colors.redAccent,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: MotivationTheme.values.map((t) {
-                      final isSelected = selectedTheme == t;
-                      return Expanded(
-                        child: GestureDetector(
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
