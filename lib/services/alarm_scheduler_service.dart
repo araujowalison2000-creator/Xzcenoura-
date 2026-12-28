@@ -78,8 +78,11 @@ class AlarmSchedulerService {
       assetAudioPath: audioPath,
       loopAudio: true,
       vibrate: true,
-      volume: 1.0,
-      fadeDuration: 2.0,
+      volumeSettings: VolumeSettings.fade(
+        volume: 1.0,
+        fadeDuration: const Duration(seconds: 2),
+        volumeEnforced: true,
+      ),
       warningNotificationOnKill: Platform.isIOS,
       androidFullScreenIntent: true,
       notificationSettings: NotificationSettings(
@@ -116,8 +119,10 @@ class AlarmSchedulerService {
       assetAudioPath: audioPath,
       loopAudio: true,
       vibrate: true,
-      volume: 1.0,
-      fadeDuration: 1.0,
+      volumeSettings: VolumeSettings.fixed(
+        volume: 1.0,
+        volumeEnforced: true,
+      ),
       androidFullScreenIntent: true,
       notificationSettings: NotificationSettings(
         title: 'SONECA • ${alarm.label.toUpperCase()}',
